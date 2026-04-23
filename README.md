@@ -90,7 +90,9 @@ output        = F.linear(input, pruned_weight, bias)
 self-pruning-network/
 ├── self_pruning_network.py   # Main script (train + evaluate + plot)
 ├── README.md                 # Project documentation
-└── outputs/                  # Generated artifacts
+├── requirements.txt          # Python dependencies
+├── .gitignore                # Git ignore rules
+└── outputs/                  # Generated artifacts (gitignored)
     ├── best_model_gate_distribution.png
     ├── gate_dist_lambda_{λ}.png
     ├── training_curves.png
@@ -186,9 +188,25 @@ Because the gating mechanism uses smooth functions (sigmoid, multiplication), gr
 
 ---
 
+## Fixes & Improvements
+
+| Issue | Fix |
+|-------|-----|
+| `pin_memory` CPU warning | Conditional `pin_memory=torch.cuda.is_available()` |
+| Windows `num_workers` crash | Auto-fallback to `0` workers on Windows |
+| Private PyTorch API | Replaced `nn.init._calculate_fan_in_and_fan_out` with explicit `fan_in` |
+| Numpy scalar in init | Replaced `np.sqrt(5)` with `math.sqrt(5)` |
+| Missing `.detach()` | Added `.detach().cpu().numpy()` in plotting for safety |
+| Loss averaging bug | CE loss now weighted by batch size for true per-sample average |
+| `best_lam` type safety | Added `None` guard before best-model plot |
+| `rect` type error | Changed list `[...]` to tuple `(...)` for `plt.tight_layout` |
+| Reproducibility | Added `torch.manual_seed(42)` and `np.random.seed(42)` |
+
+---
+
 ## Author
 
-**Jheel Jain** — Tredence AI Internship Case Study
+**Jheel Jain**
 
 ---
 

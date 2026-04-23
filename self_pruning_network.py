@@ -1,6 +1,9 @@
 import os
+import sys
+import math
 import json
 import argparse
+import platform
 import numpy as np
 import matplotlib
 matplotlib.use("Agg")          # non-interactive backend for saving figures
@@ -64,10 +67,10 @@ class PrunableLinear(nn.Module):
 
     def _reset_parameters(self) -> None:
         """Kaiming-uniform for weights (standard); positive init for gates."""
-        nn.init.kaiming_uniform_(self.weight, a=np.sqrt(5))
+        nn.init.kaiming_uniform_(self.weight, a=math.sqrt(5))
 
-        fan_in, _ = nn.init._calculate_fan_in_and_fan_out(self.weight)
-        bound = 1.0 / np.sqrt(fan_in) if fan_in > 0 else 0.0
+        fan_in = self.weight.size(1)
+        bound = 1.0 / math.sqrt(fan_in) if fan_in > 0 else 0.0
         nn.init.uniform_(self.bias, -bound, bound)
 
         # sigmoid(2.0) ≈ 0.88 — gates start mostly open so the network can
@@ -215,6 +218,10 @@ def get_cifar10_loaders(
     test_ds  = torchvision.datasets.CIFAR10(
         root=data_root, train=False, download=True, transform=test_tf)
 
+    # Windows multiprocessing can be unstable; fall back to 0 workers
+    if platform.system() == "Windows" and num_workers > 0:
+        num_workers = 0
+
     pin_mem = torch.cuda.is_available()
     train_loader = DataLoader(
         train_ds, batch_size=batch_size, shuffle=True,
@@ -252,10 +259,13 @@ def train_one_epoch(
     (avg_total_loss, avg_cls_loss, avg_sparsity_loss)
     """
     model.train()
-    total_sum, cls_sum, sp_sum = 0.0, 0.0, 0.0
+    total_cls_sum = 0.0
+    total_sp_sum  = 0.0
+    total_samples = 0
 
     for images, labels in loader:
         images, labels = images.to(device), labels.to(device)
+        batch_size = images.size(0)
 
         optimizer.zero_grad()
 
@@ -272,12 +282,15 @@ def train_one_epoch(
         total_loss.backward()
         optimizer.step()
 
-        total_sum += total_loss.item()
-        cls_sum   += cls_loss.item()
-        sp_sum    += sparsity_loss.item()
+        # Accumulate weighted by batch size for accurate per-sample average
+        total_cls_sum += cls_loss.item() * batch_size
+        total_sp_sum  += sparsity_loss.item()
+        total_samples += batch_size
 
-    n = len(loader)
-    return total_sum / n, cls_sum / n, sp_sum / n
+    avg_cls = total_cls_sum / total_samples if total_samples > 0 else 0.0
+    avg_sp  = total_sp_sum / len(loader) if len(loader) > 0 else 0.0
+    avg_total = avg_cls + lambda_sparsity * avg_sp
+    return avg_total, avg_cls, avg_sp
 
 
 @torch.no_grad()
@@ -385,7 +398,7 @@ def plot_gate_distribution(
     at some higher value representing the surviving connections.
     """
     with torch.no_grad():
-        gates = model.get_all_gates().cpu().numpy()
+        gates = model.get_all_gates().detach().cpu().numpy()
 
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14, 5))
     fig.suptitle(
@@ -419,7 +432,7 @@ def plot_gate_distribution(
         ha="center", fontsize=10, style="italic"
     )
 
-    plt.tight_layout(rect=[0, 0.04, 1, 1])
+    plt.tight_layout(rect=(0, 0.04, 1, 1))
     plt.savefig(save_path, dpi=150, bbox_inches="tight")
     plt.close()
     print(f"  → Saved: {save_path}")
@@ -519,6 +532,10 @@ def parse_args() -> argparse.Namespace:
 def main() -> None:
     args = parse_args()
 
+    # ── Reproducibility ───────────────────────────────────────────────────────
+    torch.manual_seed(42)
+    np.random.seed(42)
+
     # ── Setup ─────────────────────────────────────────────────────────────────
     DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     os.makedirs(args.output_dir, exist_ok=True)
@@ -593,10 +610,11 @@ def main() -> None:
         os.path.join(args.output_dir, "sparsity_accuracy_tradeoff.png")
     )
     # Best-model gate distribution — this is the main required deliverable plot
-    plot_gate_distribution(
-        best_model, best_lam,
-        os.path.join(args.output_dir, "best_model_gate_distribution.png")
-    )
+    if best_model is not None and best_lam is not None:
+        plot_gate_distribution(
+            best_model, best_lam,
+            os.path.join(args.output_dir, "best_model_gate_distribution.png")
+        )
 
     # ── Save results JSON ─────────────────────────────────────────────────────
     with open(os.path.join(args.output_dir, "results.json"), "w") as f:
